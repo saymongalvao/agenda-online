@@ -1,0 +1,197 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+:root {
+  --background: #f7f2ec;
+  --surface: #fffdfa;
+  --ink: #2a211d;
+  --muted-ink: #85766c;
+  --line: #e9dfd5;
+  --brand: #b4675a; /* sobrescrito em tempo real pela cor do estúdio */
+  --on-brand: #ffffff;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-muted-ink: var(--muted-ink);
+  --color-line: var(--line);
+  --color-brand: var(--brand);
+  --color-on-brand: var(--on-brand);
+  --color-brand-soft: color-mix(in oklab, var(--brand) 11%, var(--surface));
+  --color-brand-tint: color-mix(in oklab, var(--brand) 22%, var(--surface));
+  --color-brand-ink: color-mix(in oklab, var(--brand) 78%, black);
+
+  --font-sans: "Manrope Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fraunces Variable", ui-serif, Georgia, serif;
+}
+
+html,
+body {
+  background: var(--background);
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "tnum" 0;
+}
+
+.font-display {
+  font-variation-settings: "SOFT" 60, "WONK" 0, "opsz" 72;
+  letter-spacing: -0.015em;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Esconde barra de rolagem nos carrosséis */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Rolagem suave nas áreas internas */
+.scroll-area {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--ink) 18%, transparent) transparent;
+}
+
+/* Fundo da área de apresentação no desktop */
+.stage {
+  background:
+    radial-gradient(1200px 600px at 15% -10%, color-mix(in oklab, var(--brand) 18%, transparent), transparent 60%),
+    radial-gradient(900px 500px at 110% 110%, color-mix(in oklab, var(--brand) 12%, transparent), transparent 60%),
+    #efe8e1;
+}
+
+/* ---------- Microinterações ---------- */
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rise {
+  animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes slide-up {
+  from {
+    transform: translateY(110%);
+  }
+  to {
+    transform: none;
+  }
+}
+.bar-enter {
+  animation: slide-up 0.35s cubic-bezier(0.2, 0.9, 0.25, 1.05) both;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes sheet-out {
+  from {
+    transform: none;
+  }
+  to {
+    transform: translateY(100%);
+  }
+}
+.sheet-overlay[data-state="open"] {
+  animation: fade-in 0.25s ease both;
+}
+.sheet-overlay[data-state="closed"] {
+  animation: fade-out 0.2s ease both;
+}
+.sheet-content[data-state="open"] {
+  animation: sheet-in 0.38s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+.sheet-content[data-state="closed"] {
+  animation: sheet-out 0.22s ease-in both;
+}
+
+@keyframes pop {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.pop {
+  animation: pop 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+@keyframes draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.draw-check {
+  stroke-dasharray: 30;
+  stroke-dashoffset: 30;
+  animation: draw 0.45s 0.3s ease-out forwards;
+}
+
+@keyframes ring {
+  from {
+    transform: scale(0.8);
+    opacity: 0.6;
+  }
+  to {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+.ring-pulse {
+  animation: ring 1.4s 0.25s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,188 @@
+rules_version = '2';
+
+// Regras de segurança do Firestore — agenda online (plano gratuito Spark, sem Cloud Functions).
+//
+// Quem é quem:
+//   • Cliente (visitante, sem login): lê o que é público e CRIA um agendamento válido.
+//   • Admin: a conta cujo uid está em config/admin (gravado uma única vez na configuração inicial).
+//     Só estar logada NÃO basta: qualquer pessoa poderia criar uma conta de e-mail/senha pela API.
+//
+// Coleções:
+//   config/estudio, config/agenda, servicos  → leitura pública, escrita só admin
+//   config/admin                             → criado uma vez; depois ninguém altera pelo app
+//   agendamentos                             → visitante cria (validado) e cancela o próprio com a
+//                                              chave secreta do link; só admin lê/edita/apaga
+//   bloqueios                                → só admin (o motivo é particular)
+//   slots_ocupados/{data}                    → leitura pública (só horários, sem dados pessoais);
+//                                              visitante só pode ACRESCENTAR a entrada do próprio
+//                                              agendamento, gravada na mesma transação
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Funções auxiliares ----------
+
+    function isAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/config/admin)
+        && get(/databases/$(database)/documents/config/admin).data.uid == request.auth.uid;
+    }
+
+    // ---------- Configurações ----------
+
+    match /config/estudio {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /config/agenda {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /config/admin {
+      allow read: if isAdmin();
+      // "create" só vale quando o documento ainda NÃO existe: a primeira conta a configurar vira a dona.
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'criadoEm'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.criadoEm == request.time;
+      // Trocar a dona só pelo console do Firebase (veja README.md).
+      allow update, delete: if false;
+    }
+
+    // ---------- Catálogo e bloqueios ----------
+
+    match /servicos/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /bloqueios/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // ---------- Agendamentos ----------
+
+    match /agendamentos/{id} {
+      allow read, delete: if isAdmin();
+      allow update: if isAdmin() || validClientCancel(id);
+      allow create: if isAdmin() || validOnlineBooking(id, request.resource.data);
+    }
+
+    function validOnlineBooking(id, d) {
+      return d.keys().hasOnly(['data', 'inicio', 'fim', 'servicos', 'total', 'nome', 'whatsapp', 'status', 'origem', 'criadoEm', 'cancelHash'])
+        && d.keys().hasAll(['data', 'inicio', 'fim', 'servicos', 'total', 'nome', 'whatsapp', 'status', 'origem', 'criadoEm', 'cancelHash'])
+        && d.cancelHash is string && d.cancelHash.matches('^[0-9a-f]{64}$')
+        && d.data is string && d.data.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.inicio is int && d.fim is int
+        && d.inicio >= 0 && d.fim <= 1440 && d.fim > d.inicio && d.fim - d.inicio <= 720
+        && d.servicos is list && d.servicos.size() >= 1 && d.servicos.size() <= 10
+        && d.total is number && d.total >= 0
+        && d.nome is string && d.nome.trim().size() >= 3 && d.nome.size() <= 80
+        && d.whatsapp is string && d.whatsapp.matches('^[0-9]{10,11}$')
+        && d.status == 'confirmado'
+        && d.origem == 'online'
+        && d.criadoEm == request.time
+        && withinBookingWindow(d)
+        && slotReservedFor(id, d);
+    }
+
+    // O horário precisa estar no futuro e dentro da janela definida no painel (fuso UTC−3).
+    function withinBookingWindow(d) {
+      let p = d.data.split('-');
+      let start = timestamp.date(int(p[0]), int(p[1]), int(p[2])) + duration.value(d.inicio + 180, 'm');
+      let dias = get(/databases/$(database)/documents/config/agenda).data.diasAFrente;
+      return start > request.time
+        && start < request.time + duration.value(dias + 2, 'd');
+    }
+
+    // O agendamento só pode ser criado junto com a sua entrada em slots_ocupados (mesma transação).
+    function slotReservedFor(id, d) {
+      let ocupado = getAfter(/databases/$(database)/documents/slots_ocupados/$(d.data)).data.ocupado;
+      return id in ocupado
+        && ocupado[id].ini == d.inicio
+        && ocupado[id].fim == d.fim
+        && ocupado[id].tipo == 'agendamento';
+    }
+
+    // Cancelamento pela cliente, sem login, pelo link secreto da mensagem de WhatsApp.
+    // Na reserva foi gravado só o SHA-256 da chave (cancelHash); aqui a cliente apresenta a chave
+    // (cancelToken) e o resumo precisa bater. Só muda o status para "cancelado", dentro do prazo
+    // definido no painel, e o horário precisa ser liberado na mesma gravação.
+    function validClientCancel(id) {
+      let antes = resource.data;
+      let depois = request.resource.data;
+      return antes.status == 'confirmado'
+        && antes.origem == 'online'
+        && 'cancelHash' in antes
+        && depois.diff(antes).affectedKeys().hasOnly(['status', 'canceladoPor', 'cancelToken', 'canceladoEm'])
+        && depois.status == 'cancelado'
+        && depois.canceladoPor == 'cliente'
+        && depois.canceladoEm == request.time
+        && depois.cancelToken is string && depois.cancelToken.size() <= 128
+        && hashing.sha256(depois.cancelToken).toHexString().lower() == antes.cancelHash
+        && beforeCancelDeadline(antes)
+        && slotFreedFor(id, antes.data);
+    }
+
+    // Até X horas antes do início (config/agenda.cancelarAteHoras, padrão 2), no fuso UTC−3.
+    function beforeCancelDeadline(apt) {
+      let p = apt.data.split('-');
+      let start = timestamp.date(int(p[0]), int(p[1]), int(p[2])) + duration.value(apt.inicio + 180, 'm');
+      let horas = get(/databases/$(database)/documents/config/agenda).data.get('cancelarAteHoras', 2);
+      return request.time + duration.value(horas, 'h') <= start;
+    }
+
+    function slotFreedFor(id, dia) {
+      let path = /databases/$(database)/documents/slots_ocupados/$(dia);
+      return !existsAfter(path) || !(id in getAfter(path).data.ocupado);
+    }
+
+    // ---------- Horários ocupados (público, sem dados pessoais) ----------
+
+    match /slots_ocupados/{dia} {
+      allow read: if true;
+      allow delete: if isAdmin();
+
+      // Primeiro agendamento do dia: o documento nasce com uma única entrada
+      allow create: if isAdmin() || (
+        request.resource.data.keys().hasOnly(['ocupado'])
+        && request.resource.data.ocupado.size() == 1
+        && validNewEntry(dia, request.resource.data.ocupado.keys()[0])
+      );
+
+      // Dias seguintes: o visitante só ACRESCENTA uma entrada; não muda nem apaga as outras.
+      // Exceção: retirar UMA entrada cujo agendamento a própria cliente cancelou na mesma gravação.
+      allow update: if isAdmin() || (
+        request.resource.data.keys().hasOnly(['ocupado'])
+        && request.resource.data.ocupado.diff(resource.data.ocupado).affectedKeys().size() == 1
+        && request.resource.data.ocupado.diff(resource.data.ocupado).addedKeys().size() == 1
+        && validNewEntry(dia, request.resource.data.ocupado.keys().removeAll(resource.data.ocupado.keys())[0])
+      ) || (
+        request.resource.data.keys().hasOnly(['ocupado'])
+        && request.resource.data.ocupado.diff(resource.data.ocupado).affectedKeys().size() == 1
+        && request.resource.data.ocupado.diff(resource.data.ocupado).removedKeys().size() == 1
+        && cancelledByClient(resource.data.ocupado.keys().removeAll(request.resource.data.ocupado.keys())[0])
+      );
+    }
+
+    function cancelledByClient(id) {
+      let apt = getAfter(/databases/$(database)/documents/agendamentos/$(id)).data;
+      return apt.status == 'cancelado' && apt.canceladoPor == 'cliente' && resource.data.ocupado[id].tipo == 'agendamento';
+    }
+
+    // A entrada precisa corresponder a um agendamento online criado na mesma gravação.
+    function validNewEntry(dia, id) {
+      let e = request.resource.data.ocupado[id];
+      let apt = getAfter(/databases/$(database)/documents/agendamentos/$(id)).data;
+      return e.keys().hasOnly(['ini', 'fim', 'tipo'])
+        && e.tipo == 'agendamento'
+        && apt.data == dia
+        && apt.inicio == e.ini
+        && apt.fim == e.fim
+        && apt.origem == 'online'
+        && apt.status == 'confirmado';
+    }
+  }
+}
